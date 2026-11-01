@@ -1,9 +1,10 @@
 # Cliptube Update TODO
 
-The Cliptube BBC URL handling and PVR-file generation described below are
-implemented. Remaining work in sections 2 and 3 is operational verification on
-the NAS/get_iplayer setup. Section 4 is a separate, deferred download-organization
-feature and has not been implemented.
+Cliptube's BBC URL handling and PVR-file generation are implemented. The
+scheduled get_iplayer PVR run has been confirmed to pick up newly written files,
+including with the NAS mount's assigned ownership. Future download organization
+is tracked in `TODO.md`. See [bbc_iplayer.md](./bbc_iplayer.md) for the current
+Compose setup and configuration.
 
 ## 1. Make BBC response configurable
 
@@ -23,100 +24,14 @@ feature and has not been implemented.
 - [x] Add tests for all four example URL types, generated PVR contents, unsupported URLs, and search strings without `Series #` labels.
 - [x] Write generated files directly to the configured `[bbc].pvrdir`, defaulting to `/mnt/nas/docker/get_iplayer/config/.get_iplayer/pvr`.
 - [x] Keep that default in code while allowing `[bbc].pvrdir` in `~/.config/cliptube.cfg` to override it.
-- [ ] Verify get_iplayer can read files with mount-assigned ownership (currently observed as UID 1000, GID 10); do not call `os.chown()` from Cliptube.
+- [x] Verify get_iplayer can read files with mount-assigned ownership (currently observed as UID 1000, GID 10); do not call `os.chown()` from Cliptube.
 
 The temporary `pvr-maker.tmp.py` prototype and its hardcoded import-time test run have been removed after integration.
 
 ## 3. Run PVR jobs in get_iplayer
 
-- [ ] Confirm the existing scheduled PVR run picks up files written directly to the mounted PVR directory without a separate trigger.
-- [ ] Verify the container can read PVR files with the NAS mount's assigned ownership.
+- [x] Confirm the existing scheduled PVR run picks up files written directly to the mounted PVR directory without a separate trigger.
+- [x] Verify the container can read PVR files with the NAS mount's assigned ownership.
 - [x] No `incoming` directory, container-side watcher, or Compose change is needed for PVR-file import.
 
 Invalid PVR files are intentionally handled manually: get_iplayer logs them, and the operator monitors the logs and removes or adjusts invalid files. Do not add automated validation or repair.
-
-## 4. Future: organize completed downloads on the NAS
-
-This is a separate follow-up feature; it is not part of the completed BBC PVR
-integration.
-
-- [ ] Add a post-download process that moves completed files from the download location to their permanent NAS locations.
-- [ ] Identify whether each download is TV or radio before choosing its destination.
-- [ ] For TV, use `/druidshare/Video/Drama/<title> (<year>)/` and create missing series directories.
-- [ ] For radio, use `/druidshare/AudioBooks/Radio/<title>/` and create missing programme directories.
-- [ ] Investigate theTVDB as a possible source of TV series and episode metadata; do not depend on it for radio metadata.
-- [ ] Identify a suitable source for BBC radio programme titles and metadata.
-- [ ] Define how titles and years are obtained, and how existing files or name collisions are handled.
-- [ ] Test TV and radio placement, directory creation, and failure/retry behavior.
-
-## Decisions to settle
-
-- [ ] Decide how failed post-download moves are reported and retried.
-- [ ] Confirm the title/year metadata source and the exact TV directory naming convention.
-
-## Current Docker Compose Setup
-
-Reference configuration. PVR files will be written to the host-mounted NAS path directly; no `incoming` volume or container watcher is planned.
-
-```yaml
-# version: "3.8"
-services:
-  get_iplayer:
-    image: ghcr.io/thespad/get_iplayer:latest
-    container_name: get_iplayer
-    environment:
-      - PUID=1000
-      - PGID=1000
-      - TZ=Europe/London
-      - INCLUDERADIO=true
-    volumes:
-      - /home/chris/druidshare/docker/get_iplayer/config:/config
-      - /home/chris/druidshare/iplayer:/downloads
-    ports:
-      - "1935:1935"
-    restart: unless-stopped
-# This keeps WebPVR running in the background while performing the PVR check every 12 hours
-    entrypoint: >
-      sh -c "
-      (
-        echo 'Waiting 60 seconds for container initialization to settle...'
-        sleep 60
-        while true; do
-          if [ -f /app/get_iplayer/get_iplayer ]; then
-            echo '=== Starting Automated Background PVR Run ==='
-            su abc -s /bin/sh -c 'perl /app/get_iplayer/get_iplayer --pvr'
-          fi
-          sleep 43200
-        done
-      ) &
-      exec /init"
-```
-
-## Example URLs and PVR expectations
-
-### television series
-```
-https://www.bbc.co.uk/iplayer/episodes/p09fs2qh/time?seriesId=p09fs2qh-structural-3-m00316gj
-```
-The pvr file for this series would be
-```
-pid p09fs2qh
-pidrecursive 1
-type tv
-```
-Use the programme search string without a `Series #` label so get_iplayer can record all matching episodes.
-
-### television episode
-```
-https://www.bbc.co.uk/iplayer/episode/m00316gl/time-series-3-episode-1
-```
-
-### radio series
-```
-https://www.bbc.co.uk/sounds/brand/m0024fk6
-```
-
-### radio episode
-```
-https://www.bbc.co.uk/sounds/play/m0030x8z
-```

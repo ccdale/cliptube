@@ -222,3 +222,16 @@ download, and did not honor the supplied 90-second timeout. Remove that wait.
       again. Completed video records now include the yt-dlp title, which will
       make entries easier to identify. This is a future feature, not part of
       the current implementation.
+
+## Future: organize completed BBC downloads on the NAS
+
+- [ ] Add a post-download process that moves completed files from the download location to their permanent NAS locations.
+- [ ] Identify whether each download is TV or radio before choosing its destination.
+- [ ] For TV, use `/druidshare/Video/Drama/<title> (<year>)/` and create missing series directories.
+- [ ] For radio, use `/druidshare/AudioBooks/Radio/<title>/` and create missing programme directories.
+- [ ] Investigate theTVDB as a possible source of TV series and episode metadata; do not depend on it for radio metadata.
+- [ ] Identify a suitable source for BBC radio programme titles and metadata.
+- [ ] Define how titles and years are obtained, and how existing files or name collisions are handled.
+- [ ] Test TV and radio placement, directory creation, and failure/retry behavior.
+- [ ] Decide how failed post-download moves are reported and retried.
+- [ ] Confirm the title/year metadata source and the exact TV directory naming convention.

@@ -65,6 +65,9 @@ Important keys:
 - `[bbc].enabled`: whether BBC iPlayer and BBC Sounds URLs generate PVR files (`true` by default)
 - `[bbc].pvrdir`: directory for generated get_iplayer PVR files; defaults to `/mnt/nas/docker/get_iplayer/config/.get_iplayer/pvr`
 
+See [bbc_iplayer.md](./bbc_iplayer.md) for the get_iplayer Docker Compose setup,
+PVR directory mapping, and supported BBC URL examples.
+
 ### Clipboard sources
 
 Existing installations continue using GNOME history. To try the new desktop backends:
