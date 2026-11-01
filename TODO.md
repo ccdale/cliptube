@@ -215,3 +215,10 @@ download, and did not honor the supplied 90-second timeout. Remove that wait.
 ## Open questions
 
 - Packages to document: `wl-clipboard`, `clipnotify`, `xclip` (or `xsel`).
+
+## Future work
+
+- [ ] Consider a history editor for selecting completed videos to download
+      again. Completed video records now include the yt-dlp title, which will
+      make entries easier to identify. This is a future feature, not part of
+      the current implementation.

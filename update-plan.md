@@ -1,5 +1,10 @@
 # Cliptube Update TODO
 
+The Cliptube BBC URL handling and PVR-file generation described below are
+implemented. Remaining work in sections 2 and 3 is operational verification on
+the NAS/get_iplayer setup. Section 4 is a separate, deferred download-organization
+feature and has not been implemented.
+
 ## 1. Make BBC response configurable
 
 - [x] Add a configuration option that enables or disables Cliptube's response to BBC iPlayer and BBC Sounds URLs.
@@ -26,11 +31,14 @@ The temporary `pvr-maker.tmp.py` prototype and its hardcoded import-time test ru
 
 - [ ] Confirm the existing scheduled PVR run picks up files written directly to the mounted PVR directory without a separate trigger.
 - [ ] Verify the container can read PVR files with the NAS mount's assigned ownership.
-- [ ] No `incoming` directory, container-side watcher, or Compose change is needed for PVR-file import.
+- [x] No `incoming` directory, container-side watcher, or Compose change is needed for PVR-file import.
 
 Invalid PVR files are intentionally handled manually: get_iplayer logs them, and the operator monitors the logs and removes or adjusts invalid files. Do not add automated validation or repair.
 
-## 4. Organize completed downloads on the NAS
+## 4. Future: organize completed downloads on the NAS
+
+This is a separate follow-up feature; it is not part of the completed BBC PVR
+integration.
 
 - [ ] Add a post-download process that moves completed files from the download location to their permanent NAS locations.
 - [ ] Identify whether each download is TV or radio before choosing its destination.
