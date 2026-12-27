@@ -1,3 +1,4 @@
+# Modified by ccdale on 2026-12-26.
 import configparser
 import json
 import os
@@ -15,10 +16,19 @@ from cliptube.history import HistoryStore
 from cliptube.localqueue import LocalQueueProcessor, ProcessingTask
 
 
+@pytest.fixture(autouse=True)
+def config(monkeypatch):
+    cfg = configparser.ConfigParser()
+    cfg.read_dict({"mediaserver": {"ytdlpbin": "/usr/bin/yt-dlp"}})
+    monkeypatch.setattr(localqueue, "readConfig", lambda: cfg)
+    return cfg
+
+
 @pytest.fixture
 def history(tmp_path):
     return HistoryStore(
-        tmp_path / "history", legacy_list=tmp_path / "list",
+        tmp_path / "history",
+        legacy_list=tmp_path / "list",
         legacy_cache=tmp_path / "pending",
     )
 
@@ -58,7 +68,10 @@ def test_failed_is_logged_and_not_retried(history):
     processor = LocalQueueProcessor(history=history)
     url = "https://youtu.be/fail"
     with (
-        patch("cliptube.localqueue.shellCommand", side_effect=subprocess.CalledProcessError(7, ["yt-dlp"])),
+        patch(
+            "cliptube.localqueue.shellCommand",
+            side_effect=subprocess.CalledProcessError(7, ["yt-dlp"]),
+        ),
         patch.object(localqueue.log, "error") as logged,
     ):
         processor.queue_urls([url])
@@ -81,11 +94,100 @@ def test_playlist_command(history):
         processor.queue_urls(["https://youtube.com/playlist?list=abc"], "p")
         processor.task_queue.join()
         assert command.call_args.args[0] == [
-            "yt-dlp", "-o",
+            "yt-dlp",
+            "-o",
             "/mnt/nas/youtube/playlists/%(playlist_title)s/%(title)s.%(ext)s",
             "https://youtube.com/playlist?list=abc",
         ]
     processor.shutdown()
+
+
+def test_playlist_template_uses_literal_percent(history, config):
+    config.read_string("[youtube]\nplaylist_output = /custom/%(title)s.%(ext)s\n")
+    processor = LocalQueueProcessor(history=history)
+    try:
+        with patch(
+            "cliptube.localqueue.shellCommand", return_value=("", "")
+        ) as command:
+            processor.queue_urls(["https://youtube.com/playlist?list=abc"], "p")
+            processor.task_queue.join()
+        assert command.call_args.args[0][2] == "/custom/%(title)s.%(ext)s"
+    finally:
+        processor.shutdown()
+
+
+def test_drop_mode_publishes_and_deduplicates(history, tmp_path, config):
+    config.read_dict({
+        "youtube": {"mode": "drop", "queue_dir": str(tmp_path / "queue")}
+    })
+    processor = LocalQueueProcessor(history=history)
+    url = "https://youtu.be/abc"
+    try:
+        with patch("cliptube.localqueue.shellCommand") as command:
+            assert processor.queue_urls([url, url]) == 1
+            processor.task_queue.join()
+            command.assert_not_called()
+        files = list((tmp_path / "queue").iterdir())
+        assert len(files) == 1
+        assert files[0].suffix == ".txt"
+        assert files[0].read_text() == url + "\n"
+        assert history.records[url]["state"] == "done"
+    finally:
+        processor.shutdown()
+
+
+def test_music_drop_has_type_and_durable_history(history, tmp_path, config):
+    config.read_dict({
+        "youtube": {"mode": "drop", "queue_dir": str(tmp_path / "queue")}
+    })
+    processor = LocalQueueProcessor(history=history)
+    url = "https://music.youtube.com/watch?v=abc"
+    try:
+        processor.queue_urls([url])
+        processor.task_queue.join()
+        job = next((tmp_path / "queue").glob("*.txt"))
+        assert json.loads(job.read_text()) == {"url": url, "type": "music"}
+        assert history.records[url]["vtype"] == "music"
+        assert HistoryStore(history.path).records[url]["vtype"] == "music"
+    finally:
+        processor.shutdown()
+
+
+def test_local_music_uses_audio_extraction_and_config(history, config):
+    config.read_string(
+        "[mediaserver]\nmusic_output=/music/%(title)s.%(ext)s\naudio_format=mp3\n"
+    )
+    processor = LocalQueueProcessor(history=history)
+    try:
+        with patch(
+            "cliptube.localqueue.shellCommand", return_value=("", "")
+        ) as command:
+            processor.queue_urls(["https://music.youtube.com/watch?v=abc"], "music")
+            processor.task_queue.join()
+        cmd = command.call_args.args[0]
+        assert cmd[cmd.index("--audio-format") + 1] == "mp3"
+        assert cmd[cmd.index("-o") + 1] == "/music/%(title)s.%(ext)s"
+        assert {
+            "-x",
+            "--embed-thumbnail",
+            "--embed-metadata",
+            "--windows-filenames",
+        } <= set(cmd)
+    finally:
+        processor.shutdown()
+
+
+def test_drop_failure_is_recorded(history, tmp_path, config):
+    queue = tmp_path / "not-a-directory"
+    queue.write_text("x")
+    config.read_dict({"youtube": {"mode": "drop", "queue_dir": str(queue)}})
+    processor = LocalQueueProcessor(history=history)
+    try:
+        processor.queue_urls(["https://youtu.be/fail"])
+        processor.task_queue.join()
+        assert history.records["https://youtu.be/fail"]["state"] == "failed"
+    finally:
+        processor.shutdown()
 
 
 @pytest.mark.parametrize("enabled", [True, False])
@@ -124,7 +226,11 @@ def test_pending_and_running_restored_before_new_work(history):
     processor = LocalQueueProcessor(num_workers=0, history=history)
     processor.queue_urls(["https://youtu.be/new"])
     tasks = [processor.task_queue.get_nowait().url for _ in range(3)]
-    assert tasks == ["https://youtu.be/running", "https://youtu.be/queued", "https://youtu.be/new"]
+    assert tasks == [
+        "https://youtu.be/running",
+        "https://youtu.be/queued",
+        "https://youtu.be/new",
+    ]
     processor.shutdown()
 
 
@@ -162,11 +268,15 @@ def test_shutdown_kills_sigterm_ignoring_group_and_restores(history, tmp_path):
         def remember(proc):
             processes.append(proc)
             process_callback(proc)
+
         return original([sys.executable, "-c", code], process_callback=remember)
 
     try:
         with patch("cliptube.localqueue.shellCommand", side_effect=command):
-            processor.queue_urls(["https://youtu.be/running", "https://youtu.be/pending"])
+            processor.queue_urls([
+                "https://youtu.be/running",
+                "https://youtu.be/pending",
+            ])
             deadline = time.monotonic() + 5
             while not (ready.exists() and child_pid.exists()):
                 assert time.monotonic() < deadline
@@ -199,7 +309,9 @@ def test_cache_migration_preserves_old_pending(tmp_path):
     old_list.write_text("https://youtu.be/abc\nhttps://youtu.be/done\n")
     cache = tmp_path / "pending_queue.json"
     cache.write_text(json.dumps([{"url": "https://youtu.be/abc", "vtype": "v"}]))
-    history = HistoryStore(tmp_path / "history", legacy_list=old_list, legacy_cache=cache)
+    history = HistoryStore(
+        tmp_path / "history", legacy_list=old_list, legacy_cache=cache
+    )
     assert history.records["https://youtu.be/abc"]["state"] == "queued"
     assert history.records["https://youtu.be/done"]["state"] == "done"
     assert not cache.exists()
@@ -265,9 +377,13 @@ def test_sigterm_during_download_is_interrupted_not_failed(history):
 def test_merger_filename_logged(history):
     processor = LocalQueueProcessor(history=history)
     with (
-        patch("cliptube.localqueue.shellCommand", return_value=(
-            "", '[Merger] Merging formats into "/tmp/example.mkv"',
-        )),
+        patch(
+            "cliptube.localqueue.shellCommand",
+            return_value=(
+                "",
+                '[Merger] Merging formats into "/tmp/example.mkv"',
+            ),
+        ),
         patch.object(localqueue.log, "info") as logged,
     ):
         processor.queue_urls(["https://youtu.be/abc"])

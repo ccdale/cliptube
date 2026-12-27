@@ -1,3 +1,4 @@
+# Modified by ccdale on 2026-12-26.
 import json
 import os
 import re
@@ -24,20 +25,30 @@ def checkUrl(txt):
     if parsed.scheme not in {"http", "https"}:
         return None
     host = (parsed.hostname or "").lower()
-    if host in {"youtube.com", "www.youtube.com", "m.youtube.com"} and parsed.path == "/watch":
+    if (
+        host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+        and parsed.path == "/watch"
+    ):
         log.debug(f"detected youtube url '{txt}'")
         dparsed = parse_qs(parsed.query)
         log.debug(f"{dparsed=}")
         if "v" in dparsed:
             vid = dparsed["v"][0]
             log.debug(f"video {vid} extracted from url")
-            return f"https://www.youtube.com/watch?v={vid}"
+            domain = (
+                "music.youtube.com"
+                if host == "music.youtube.com"
+                else "www.youtube.com"
+            )
+            return f"https://{domain}/watch?v={vid}"
     if (
         host == "youtu.be"
         or (
-            host in {"youtube.com", "www.youtube.com", "m.youtube.com"}
+            host
+            in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
             and (parsed.path.startswith("/shorts/") or parsed.path == "/playlist")
         )
+        or (host == "music.youtube.com" and parsed.path.startswith("/browse/"))
     ):
         return txt.strip()
     try:
@@ -61,6 +72,8 @@ def extract_urls(text):
 def task_type(url):
     if is_bbc_programme_url(url):
         return "b"
+    if urlparse(url).hostname == "music.youtube.com":
+        return "music"
     return "p" if "playlist" in url else "v"
 
 
@@ -72,7 +85,9 @@ class HistoryStore:
         self.lock = threading.RLock()
         self.records = {}
         old_list = Path(legacy_list or expandPath("~/.config/cliptube.list"))
-        old_cache = Path(legacy_cache or expandPath("~/.cache/cliptube/pending_queue.json"))
+        old_cache = Path(
+            legacy_cache or expandPath("~/.cache/cliptube/pending_queue.json")
+        )
         existing = self.path.exists()
         if existing:
             with self.path.open() as stream:
@@ -102,7 +117,8 @@ class HistoryStore:
                     self.records[url] = self._record(url, task_type(url), "queued")
         cutoff = datetime.now(UTC) - timedelta(days=historydays)
         self.records = {
-            url: record for url, record in self.records.items()
+            url: record
+            for url, record in self.records.items()
             if record["state"] != "done"
             or datetime.fromisoformat(record["updated"]) >= cutoff
         }
@@ -116,7 +132,12 @@ class HistoryStore:
             raise ValueError("URL must be a non-empty string")
         if record["state"] not in {"queued", "running", "done", "failed"}:
             raise ValueError("Unknown history state")
-        if record.get("vtype", task_type(record["url"])) not in {"v", "p", "b"}:
+        if record.get("vtype", task_type(record["url"])) not in {
+            "v",
+            "p",
+            "b",
+            "music",
+        }:
             raise ValueError("Unknown task type")
         for field in ("seen", "updated"):
             if datetime.fromisoformat(record[field]).tzinfo is None:
@@ -166,7 +187,9 @@ class HistoryStore:
         with self.lock:
             records = dict(self.records)
             records[url] = {
-                **records[url], **details, "state": state,
+                **records[url],
+                **details,
+                "state": state,
                 "updated": datetime.now(UTC).isoformat(),
             }
             self._write(records)
@@ -175,7 +198,8 @@ class HistoryStore:
     def pending(self):
         with self.lock:
             pending = [
-                dict(record) for record in self.records.values()
+                dict(record)
+                for record in self.records.values()
                 if record["state"] in {"queued", "running"}
             ]
             return sorted(pending, key=lambda record: record["state"] != "running")
@@ -187,9 +211,11 @@ def readGnomeClipIndicatorFile(cfg=None):
         histfile = expandPath(cfg["gnomeclipindicator"]["histfile"])
         with open(histfile, "r") as ifn:
             hist = json.load(ifn)
-        return list(dict.fromkeys(
-            url for entry in hist for url in extract_urls(entry["contents"])
-        ))
+        return list(
+            dict.fromkeys(
+                url for entry in hist for url in extract_urls(entry["contents"])
+            )
+        )
     except (json.JSONDecodeError, KeyError, OSError, TypeError) as e:
         errorNotify(sys.exc_info()[2], e)
         return []

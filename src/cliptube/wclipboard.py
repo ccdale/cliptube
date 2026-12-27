@@ -1,3 +1,4 @@
+# Modified by ccdale on 2026-12-26.
 import os
 import sys
 from signal import SIGINT, SIGTERM, signal
@@ -13,7 +14,7 @@ from cliptube import (
     log,
 )
 from cliptube.config import readConfig
-from cliptube.history import HistoryStore, extract_urls
+from cliptube.history import HistoryStore, extract_urls, task_type
 from cliptube.pvr import is_bbc_programme_url
 
 ccalogging.setConsoleOut()
@@ -38,7 +39,9 @@ class onlyOne(Exception):
 def interruptWP(signrcvd, frame):
     """Handle SIGINT/SIGTERM by interrupting subprocesses and gracefully shutting down."""
     signame = "SIGINT" if signrcvd == SIGINT else "SIGTERM"
-    log.info(f"Received {signame}, initiating graceful shutdown with subprocess interruption...")
+    log.info(
+        f"Received {signame}, initiating graceful shutdown with subprocess interruption..."
+    )
     ev.set()
     if source is not None:
         source.wake()
@@ -65,7 +68,10 @@ def watchClipboard():
         history = HistoryStore(historydays=options.historydays)
         source = select_source(cfg)
         processor = localqueue.initialize(
-            num_workers=1, history=history, on_failure=source.wake, stop_event=ev,
+            num_workers=1,
+            history=history,
+            on_failure=source.wake,
+            stop_event=ev,
         )
         source.start()
         while not ev.is_set():
@@ -107,9 +113,9 @@ def sortUrls(urls):
         elif "playlist" in url:
             log.debug(f"playlist url found: {url}")
             plists.append(url)
-    videos.extend(
-        [x for x in urls if x not in plists and x not in iplayer and x not in radio]
-    )
+    videos.extend([
+        x for x in urls if x not in plists and x not in iplayer and x not in radio
+    ])
     return plists, iplayer, radio, videos
 
 
@@ -130,13 +136,16 @@ def processPlaylistUrls(videos):
 
 
 def processNewUrls(urls):
-    plists, iplayer, radio, videos = sortUrls(urls)
+    music = [url for url in urls if task_type(url) == "music"]
+    plists, iplayer, radio, videos = sortUrls([url for url in urls if url not in music])
     if len(videos):
         processVideoUrls(videos)
     if len(plists):
         processPlaylistUrls(plists)
     if iplayer or radio:
         _queue(iplayer + radio, "b", "BBC")
+    if music:
+        _queue(music, "music", "music")
 
 
 def oneOnly(pidfn):

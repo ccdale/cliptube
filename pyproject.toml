@@ -1,3 +1,4 @@
+# Modified by ccdale on 2026-12-26.
 [project]
 name = "cliptube"
 version = "3.0.4"
@@ -18,6 +19,7 @@ dependencies = [
 
 [project.scripts]
 cliptube = "cliptube.wclipboard:watchClipboard"
+cliptube-backend = "cliptube.backend:main"
 
 [dependency-groups]
 dev = ["pytest", "ruff"]

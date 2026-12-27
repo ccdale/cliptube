@@ -1,3 +1,4 @@
+# Modified by ccdale on 2026-12-26.
 """Sequential downloads with durable task state and bounded process-group shutdown."""
 
 import subprocess
@@ -10,10 +11,15 @@ from cliptube import log
 from cliptube.config import (
     getBBCHandlingEnabled,
     getBBCPvrDirectory,
+    getPlaylistOutput,
+    getYouTubeMode,
+    getYouTubeQueueDirectory,
     getYtDlpBin,
     readConfig,
 )
+from cliptube.dropqueue import write_queue_file
 from cliptube.history import HistoryStore, task_type
+from cliptube.music import music_arguments, music_settings
 from cliptube.pvr import write_pvr_file
 from cliptube.shell import (
     getMergerOutputFilename,
@@ -96,26 +102,41 @@ class URLProcessorWorker(threading.Thread):
                     log.info("BBC URL handling is disabled; skipping BBC URLs")
                     history.transition(task.url, "done", outcome="disabled")
                     return
-                path = write_pvr_file(task.url, output_directory=getBBCPvrDirectory(cfg))
+                path = write_pvr_file(
+                    task.url, output_directory=getBBCPvrDirectory(cfg)
+                )
                 log.info(f"Created get_iplayer PVR file: {path}")
             else:
-                cmd = [getYtDlpBin()]
-                if task.vtype == "p":
-                    cmd.extend([
-                        "-o", "/mnt/nas/youtube/playlists/%(playlist_title)s/%(title)s.%(ext)s",
-                    ])
-                cmd.append(task.url)
-                log.info(f"Running command: {' '.join(cmd)}")
-                sout, serr = shellCommand(cmd, process_callback=self._store_process)
-                log.debug(f"Command stdout: {sout}")
-                if serr:
-                    log.warning(f"Command stderr: {serr}")
-                filename = getMergerOutputFilename(sout, serr)
-                if filename:
-                    log.info(filename)
-                    if task.vtype == "v":
-                        title = Path(filename).stem
-        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+                cfg = readConfig()
+                if getYouTubeMode(cfg) == "drop":
+                    metadata = {"type": "music"} if task.vtype == "music" else None
+                    path = write_queue_file(
+                        task.url, getYouTubeQueueDirectory(cfg), metadata=metadata
+                    )
+                    log.info(f"Published YouTube queue file: {path}")
+                else:
+                    cmd = [getYtDlpBin(cfg)]
+                    if task.vtype == "music":
+                        cmd.extend(music_arguments(music_settings(cfg, "mediaserver")))
+                    elif task.vtype == "p":
+                        cmd.extend(["-o", getPlaylistOutput(cfg)])
+                    cmd.append(task.url)
+                    log.info(f"Running command: {' '.join(cmd)}")
+                    sout, serr = shellCommand(cmd, process_callback=self._store_process)
+                    log.debug(f"Command stdout: {sout}")
+                    if serr:
+                        log.warning(f"Command stderr: {serr}")
+                    filename = getMergerOutputFilename(sout, serr)
+                    if filename:
+                        log.info(filename)
+                        if task.vtype == "v":
+                            title = Path(filename).stem
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            subprocess.CalledProcessError,
+        ) as exc:
             with self.processor.lock:
                 interrupted = self.processor.stop_requested()
             if interrupted:
@@ -137,8 +158,12 @@ class URLProcessorWorker(threading.Thread):
 
 class LocalQueueProcessor:
     def __init__(
-        self, num_workers=1, restore_from_cache=True, history=None,
-        on_failure=None, stop_event=None,
+        self,
+        num_workers=1,
+        restore_from_cache=True,
+        history=None,
+        on_failure=None,
+        stop_event=None,
     ):
         self.task_queue = Queue()
         self.history = history if history is not None else HistoryStore()
@@ -173,7 +198,9 @@ class LocalQueueProcessor:
                 raise RuntimeError("Cannot queue work during shutdown")
             accepted = 0
             for url in urls:
-                task = ProcessingTask(url, vtype)
+                task = ProcessingTask(
+                    url, "music" if task_type(url) == "music" else vtype
+                )
                 if self.history.accept(url, task.vtype):
                     self.task_queue.put(task)
                     self._reported_empty_queue = False
@@ -186,7 +213,8 @@ class LocalQueueProcessor:
     def interrupt_all(self):
         with self.lock:
             processes = [
-                worker.current_process for worker in self.workers
+                worker.current_process
+                for worker in self.workers
                 if worker.current_process is not None
             ]
         terminate_process_groups(processes)
@@ -209,7 +237,9 @@ class LocalQueueProcessor:
         for worker in self.workers:
             worker.join(max(0, deadline - time.monotonic()))
             if worker.is_alive():
-                log.error(f"Worker {worker.name} did not stop within the shutdown deadline")
+                log.error(
+                    f"Worker {worker.name} did not stop within the shutdown deadline"
+                )
         log.info("URL processor shut down; unfinished tasks retained in history")
 
 
@@ -217,7 +247,11 @@ _processor = None
 
 
 def initialize(
-    num_workers=1, restore_from_cache=True, history=None, on_failure=None, stop_event=None,
+    num_workers=1,
+    restore_from_cache=True,
+    history=None,
+    on_failure=None,
+    stop_event=None,
 ):
     global _processor
     if _processor is None:

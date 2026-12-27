@@ -1,3 +1,4 @@
+# Modified by ccdale on 2026-12-27.
 import configparser
 import json
 import os
@@ -29,6 +30,20 @@ def test_routing_keeps_bbc_out_of_ytdlp(monkeypatch):
     assert queued.call_args_list[2].kwargs == {"vtype": "b"}
 
 
+def test_music_urls_are_queued_as_music_without_a_probe(monkeypatch):
+    queued = Mock()
+    monkeypatch.setattr(wclipboard.localqueue, "queue_urls", queued)
+    wclipboard.processNewUrls([
+        "https://music.youtube.com/playlist?list=abc",
+        "https://youtube.com/watch?v=video",
+    ])
+    assert queued.call_args_list[0].kwargs == {"vtype": "v"}
+    assert queued.call_args_list[1].args == (
+        ["https://music.youtube.com/playlist?list=abc"],
+    )
+    assert queued.call_args_list[1].kwargs == {"vtype": "music"}
+
+
 def test_queued_log_counts_only_accepted(monkeypatch):
     log = Mock()
     monkeypatch.setattr(wclipboard, "log", log)
@@ -38,6 +53,7 @@ def test_queued_log_counts_only_accepted(monkeypatch):
     monkeypatch.setattr(wclipboard.localqueue, "queue_urls", lambda urls, vtype: 1)
     wclipboard.processNewUrls(["https://youtu.be/a", "https://youtu.be/b"])
     log.info.assert_called_once_with("queued 1 video urls for processing")
+
 
 def test_signal_handler_only_wakes_no_shutdown(monkeypatch):
     source = Mock()
@@ -73,10 +89,13 @@ def test_entry_point_stops_once_and_never_scans_after_sigterm(monkeypatch, start
     monkeypatch.setattr(wclipboard, "readConfig", lambda: cfg)
     monkeypatch.setattr(wclipboard, "HistoryStore", lambda **kwargs: ledger)
     monkeypatch.setattr(clipsource, "select_source", lambda cfg: fake_source)
-    monkeypatch.setattr(wclipboard.localqueue, "initialize", lambda **kwargs: fake_processor)
+    monkeypatch.setattr(
+        wclipboard.localqueue, "initialize", lambda **kwargs: fake_processor
+    )
     monkeypatch.setattr(wclipboard.localqueue, "shutdown", shutdown)
     monkeypatch.setattr(
-        wclipboard.localqueue, "queue_urls",
+        wclipboard.localqueue,
+        "queue_urls",
         lambda urls, vtype: queued.append((urls, vtype)),
     )
 
@@ -135,7 +154,9 @@ class FakeSource:
         self.wake()
 
 cfg = configparser.ConfigParser()
+cfg.read_dict({{"mediaserver": {{"ytdlpbin": sys.executable}}}})
 wclipboard.readConfig = lambda: cfg
+localqueue.readConfig = lambda: cfg
 wclipboard.oneOnly = lambda path: None
 wclipboard.os = SimpleNamespace(path=SimpleNamespace(exists=lambda path: False))
 wclipboard.HistoryStore = lambda **kwargs: HistoryStore(
@@ -150,8 +171,11 @@ localqueue.shellCommand = lambda cmd, process_callback: original(
 wclipboard.watchClipboard()
 """
     proc = subprocess.Popen(
-        [sys.executable, "-c", service_code], start_new_session=True,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        [sys.executable, "-c", service_code],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     )
     try:
         deadline = time.monotonic() + 5

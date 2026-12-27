@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!pyproject.toml
+!README.md
+!LICENSE
+!src/
+!src/cliptube/
+!src/cliptube/*.py
+!scripts/
+!scripts/backend-entrypoint.sh

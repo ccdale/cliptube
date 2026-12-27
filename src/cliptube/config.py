@@ -1,4 +1,6 @@
 #
+# Modified by ccdale on 2026-12-26.
+#
 # Copyright (c) 2023-2024, Chris Allison
 #
 #     This file is part of cliptube.
@@ -47,7 +49,9 @@ def getHistoryDays(cfg=None):
     try:
         days = cfg.getint("clipboard", "historydays", fallback=365)
     except ValueError as e:
-        raise ValueError("[clipboard] historydays must be a non-negative integer") from e
+        raise ValueError(
+            "[clipboard] historydays must be a non-negative integer"
+        ) from e
     if days < 0:
         raise ValueError("[clipboard] historydays must be a non-negative integer")
     return days
@@ -60,7 +64,9 @@ def getClipboardSettings(cfg=None):
     backend = cfg.get("clipboard", "backend", fallback="gnome").strip().lower()
     selection = cfg.get("clipboard", "selection", fallback="clipboard").strip().lower()
     if backend not in {"gnome", "auto", "wayland", "x11", "poll"}:
-        raise ValueError("[clipboard] backend must be gnome, auto, wayland, x11 or poll")
+        raise ValueError(
+            "[clipboard] backend must be gnome, auto, wayland, x11 or poll"
+        )
     if selection not in {"clipboard", "primary", "both"}:
         raise ValueError("[clipboard] selection must be clipboard, primary or both")
     return ClipboardSettings(
@@ -81,7 +87,9 @@ def getClipboardSleepTime(cfg=None, *, gnome=False):
     try:
         interval = cfg.getfloat(section, "sleeptime", fallback=5.0 if gnome else 1.0)
     except ValueError as e:
-        raise ValueError(f"[{section}] sleeptime must be a finite positive number") from e
+        raise ValueError(
+            f"[{section}] sleeptime must be a finite positive number"
+        ) from e
     if not isfinite(interval) or interval <= 0:
         raise ValueError(f"[{section}] sleeptime must be a finite positive number")
     return interval
@@ -118,6 +126,29 @@ def getYtDlpBin(cfg=None):
         errorRaise(sys.exc_info()[2], e)
 
 
+def getYouTubeMode(cfg):
+    mode = cfg.get("youtube", "mode", fallback="local").strip().lower()
+    if mode not in {"local", "drop"}:
+        raise ValueError("[youtube] mode must be local or drop")
+    return mode
+
+
+def getYouTubeQueueDirectory(cfg):
+    path = cfg.get("youtube", "queue_dir", fallback="/mnt/nas/youtube/queue").strip()
+    if not path:
+        raise ValueError("[youtube] queue_dir must not be empty")
+    return expandPath(path)
+
+
+def getPlaylistOutput(cfg):
+    return cfg.get(
+        "youtube",
+        "playlist_output",
+        fallback="/mnt/nas/youtube/playlists/%(playlist_title)s/%(title)s.%(ext)s",
+        raw=True,
+    )
+
+
 def getBBCHandlingEnabled(cfg=None):
     """Return whether BBC iPlayer and Sounds URLs should be queued."""
     if cfg is None:
@@ -125,9 +156,7 @@ def getBBCHandlingEnabled(cfg=None):
     try:
         return cfg.getboolean("bbc", "enabled", fallback=True)
     except ValueError as e:
-        raise ValueError(
-            "[bbc] enabled must be a valid boolean value"
-        ) from e
+        raise ValueError("[bbc] enabled must be a valid boolean value") from e
 
 
 def getBBCPvrDirectory(cfg=None):

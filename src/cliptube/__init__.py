@@ -1,6 +1,9 @@
+# Modified by ccdale on 2026-12-26.
+
 import subprocess
 import sys
 import tomllib
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import ccalogging
@@ -68,4 +71,7 @@ def getVersion() -> str:
         return "0.0.0"
 
 
-__version__ = getVersion()
+try:
+    __version__ = version(__appname__)
+except PackageNotFoundError:
+    __version__ = "0.0.0"

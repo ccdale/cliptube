@@ -1,3 +1,4 @@
+# Modified by ccdale on 2026-12-26.
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -5,13 +6,15 @@ from unittest.mock import patch
 
 import pytest
 
-from cliptube.history import HistoryStore, extract_urls
+from cliptube.history import HistoryStore, extract_urls, task_type
 
 
 def store(tmp_path, **kwargs):
     return HistoryStore(
-        tmp_path / "history", legacy_list=tmp_path / "list",
-        legacy_cache=tmp_path / "pending", **kwargs,
+        tmp_path / "history",
+        legacy_list=tmp_path / "list",
+        legacy_cache=tmp_path / "pending",
+        **kwargs,
     )
 
 
@@ -20,6 +23,36 @@ def test_extract_urls_normalizes_and_deduplicates():
         "Copied: https://www.youtube.com/watch?v=abc&t=100\n"
         "https://www.youtube.com/watch?v=abc\nhttps://evil.youtube.com/watch?v=x"
     ) == ["https://www.youtube.com/watch?v=abc"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "https://music.youtube.com/watch?v=abc&list=xyz",
+            "https://music.youtube.com/watch?v=abc",
+        ),
+        (
+            "https://music.youtube.com/playlist?list=xyz",
+            "https://music.youtube.com/playlist?list=xyz",
+        ),
+        (
+            "https://music.youtube.com/browse/MPREb_abc",
+            "https://music.youtube.com/browse/MPREb_abc",
+        ),
+    ],
+)
+def test_music_urls_are_recognized_and_recorded(tmp_path, text, expected):
+    assert extract_urls(text) == [expected]
+    assert task_type(expected) == "music"
+    history = store(tmp_path)
+    assert history.accept(expected)
+    assert store(tmp_path).records[expected]["vtype"] == "music"
+
+
+def test_standard_youtube_remains_video_and_music_lookalike_is_rejected():
+    assert task_type("https://www.youtube.com/watch?v=abc") == "v"
+    assert extract_urls("https://music.youtube.com.evil.example/watch?v=abc") == []
 
 
 def test_transitions_persist_and_reassertions_are_ignored(tmp_path):
@@ -59,7 +92,9 @@ def test_prunes_only_old_done_entries(tmp_path):
     history._write(history.records)
     restored = store(tmp_path)
     assert set(restored.records) == {
-        "https://youtu.be/running", "https://youtu.be/queued", "https://youtu.be/failed",
+        "https://youtu.be/running",
+        "https://youtu.be/queued",
+        "https://youtu.be/failed",
     }
 
 
