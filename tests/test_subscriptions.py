@@ -131,6 +131,64 @@ def test_failed_channel_does_not_lose_earlier_video(options, tmp_path):
     )
 
 
+def test_late_entries_use_lookback_without_crossing_initial_cutoff(options, tmp_path):
+    from dataclasses import replace
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    options = replace(options, initial_since=(now - timedelta(days=100)).isoformat())
+    since = datetime.fromisoformat(options.initial_since)
+    first = ("first", now - timedelta(days=1), "https://youtu.be/first")
+    equal = ("equal", first[1], "https://youtu.be/equal")
+    delayed = ("delayed", now - timedelta(days=3), "https://youtu.be/delayed")
+    expired = ("expired", now - timedelta(days=91), "https://youtu.be/expired")
+    initial = ("initial", since, "https://youtu.be/initial")
+    with patch(
+        "cliptube.subscriptions.urlopen",
+        side_effect=[
+            mock_response(feed([first, initial])),
+            mock_response(feed([first, equal, delayed, expired, initial])),
+            mock_response(feed([first, equal, delayed, expired, initial])),
+        ],
+    ):
+        for _ in range(3):
+            SubscriptionPoller(options, tmp_path / "queue").poll()
+    jobs = [
+        json.loads(p.read_text())["url"] for p in (tmp_path / "queue").glob("*.txt")
+    ]
+    assert set(jobs) == {
+        "https://youtu.be/first",
+        "https://youtu.be/equal",
+        "https://youtu.be/delayed",
+    }
+    assert len(jobs) == 3
+
+
+def test_legacy_state_migration_keeps_checkpoint_boundary(options, tmp_path):
+    checkpoint = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=10)
+    options.state_file.write_text(
+        json.dumps({
+            "last_published": checkpoint.isoformat(),
+            "seen_video_ids": {},
+            "channel_cursors": {"UCfirst": checkpoint.isoformat()},
+        })
+    )
+    entries = [
+        ("before", checkpoint - timedelta(seconds=1), "https://youtu.be/before"),
+        ("equal", checkpoint, "https://youtu.be/equal"),
+        ("after", checkpoint + timedelta(seconds=1), "https://youtu.be/after"),
+    ]
+    with patch(
+        "cliptube.subscriptions.urlopen", return_value=mock_response(feed(entries))
+    ):
+        SubscriptionPoller(options, tmp_path / "queue").poll()
+    jobs = [
+        json.loads(p.read_text())["url"] for p in (tmp_path / "queue").glob("*.txt")
+    ]
+    assert set(jobs) == {"https://youtu.be/equal", "https://youtu.be/after"}
+    state = json.loads(options.state_file.read_text())
+    assert datetime.fromisoformat(state["channel_cutoffs"]["UCfirst"]) < checkpoint
+
+
 def test_names_and_inactive_channels_persist_and_can_be_reactivated(options, tmp_path):
     options.channels_file.write_text("UCfirst\nUCsecond\n")
     not_found = HTTPError("https://youtube.com/feed", 404, "Not Found", {}, None)
@@ -263,6 +321,21 @@ def test_corrupt_state_is_not_reset(options, tmp_path):
     with pytest.raises(ValueError):
         SubscriptionPoller(options, tmp_path / "queue").poll()
     assert options.state_file.read_text() == "{invalid"
+
+
+@pytest.mark.parametrize("cutoffs", [None, {}])
+def test_invalid_channel_cutoffs_do_not_reset_state(options, tmp_path, cutoffs):
+    timestamp = options.initial_since
+    state = {
+        "last_published": timestamp,
+        "seen_video_ids": {},
+        "channel_cursors": {"UCfirst": timestamp},
+        "channel_cutoffs": cutoffs,
+    }
+    options.state_file.write_text(json.dumps(state))
+    with pytest.raises(TypeError, match="Invalid subscription state|cutoffs"):
+        SubscriptionPoller(options, tmp_path / "queue").poll()
+    assert json.loads(options.state_file.read_text()) == state
 
 
 def test_queue_write_failure_does_not_advance_state(options, tmp_path):

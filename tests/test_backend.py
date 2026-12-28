@@ -14,7 +14,7 @@ import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -709,18 +709,72 @@ def test_poller_runs_in_background_and_stops(settings, tmp_path):
             service.join(timeout=3)
 
 
-def test_poller_persistence_error_stops_backend(settings, tmp_path):
+@pytest.mark.parametrize("invalid", [False, True])
+def test_invalid_channel_list_does_not_stop_downloads_and_recovers(
+    settings, tmp_path, caplog, invalid
+):
+    from dataclasses import replace
+
     from cliptube.subscriptions import SubscriptionSettings
 
+    channels = tmp_path / "channels"
+    if invalid:
+        channels.write_text("invalid-channel\n")
     subscriptions = SubscriptionSettings(
         True,
-        tmp_path / "missing-channels",
+        channels,
         tmp_path / "state",
         "2026-12-26T10:00:00Z",
-        1800,
+        0.05,
         True,
     )
-    with pytest.raises(RuntimeError, match="poller failed"):
+    settings = replace(settings, poll_interval=0.05)
+    path = write_queue_file("https://youtu.be/manual", settings.queue_dir)
+    backend = Backend(settings, subscriptions)
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = b"feed"
+    with (
+        patch("cliptube.backend.subprocess.Popen") as popen,
+        patch("cliptube.subscriptions.urlopen", return_value=response),
+        patch("cliptube.subscriptions.parse_feed", return_value=(None, [])),
+    ):
+        popen.return_value.wait.return_value = 0
+        service = threading.Thread(target=backend.run)
+        service.start()
+        try:
+            deadline = time.monotonic() + 5
+            while (
+                "Cannot read subscription channels" not in caplog.text
+                or not (settings.queue_dir / "completed" / path.name).exists()
+            ):
+                assert service.is_alive()
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            channels.write_text("UCfirst\n")
+            while not subscriptions.state_file.exists():
+                assert service.is_alive()
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        finally:
+            backend.stop()
+            service.join(timeout=3)
+        assert not service.is_alive()
+
+
+def test_poller_state_persistence_error_stops_backend(settings, tmp_path):
+    from cliptube.subscriptions import SubscriptionSettings
+
+    channels = tmp_path / "channels"
+    channels.write_text("")
+    subscriptions = SubscriptionSettings(
+        True, channels, tmp_path / "state", "2026-12-26T10:00:00Z", 1800, True
+    )
+    with (
+        patch(
+            "cliptube.subscriptions.atomic_write_text", side_effect=OSError("disk full")
+        ),
+        pytest.raises(RuntimeError, match="poller failed"),
+    ):
         Backend(settings, subscriptions).run()
 
 
@@ -923,6 +977,21 @@ def test_legacy_backend_config_uses_subscription_default(tmp_path):
     assert settings.video_output == "old-videos"
     assert settings.playlist_output == "old-playlists"
     assert settings.subscription_output == DEFAULT_SUBSCRIPTION_OUTPUT
+
+
+def test_legacy_backend_config_uses_mounted_music_default(tmp_path):
+    from cliptube.music import DEFAULT_MUSIC_OUTPUT, music_settings
+
+    path = tmp_path / "backend.cfg"
+    path.write_text(
+        "[backend]\nqueue_dir=/queue\nvideo_output=videos\nplaylist_output=playlists\n"
+    )
+    assert BackendSettings.read(path).music.output.startswith("/music/")
+    import configparser
+
+    config = configparser.ConfigParser()
+    assert music_settings(config, "mediaserver").output == DEFAULT_MUSIC_OUTPUT
+    assert DEFAULT_MUSIC_OUTPUT.startswith("/downloads/Music/")
 
 
 def test_empty_subscription_template_is_rejected(tmp_path):

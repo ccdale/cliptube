@@ -1,5 +1,5 @@
 # Copyright (C) 2026 ccdale
-# Modified by ccdale on 2026-12-26.
+# Modified by ccdale on 2026-12-28.
 # This program is free software: you can redistribute it and/or modify it
 # under the terms of the GNU General Public License, version 3 or later.
 # This program is distributed WITHOUT ANY WARRANTY; see LICENSE for details.
@@ -26,7 +26,7 @@ from uuid import uuid4
 
 from cliptube.history import checkUrl, task_type
 from cliptube.music import (
-    DEFAULT_MUSIC_OUTPUT,
+    DEFAULT_BACKEND_MUSIC_OUTPUT,
     MusicSettings,
     is_music_metadata,
     music_arguments,
@@ -56,7 +56,7 @@ class BackendSettings:
     download_archive: str = "/config/yt-dlp-archive.txt"
     subscription_output: str = DEFAULT_SUBSCRIPTION_OUTPUT
     music: MusicSettings = field(
-        default_factory=lambda: MusicSettings(DEFAULT_MUSIC_OUTPUT, "opus")
+        default_factory=lambda: MusicSettings(DEFAULT_BACKEND_MUSIC_OUTPUT, "opus")
     )
     classify_subscription_music: bool = False
     music_download_archive: str = "/config/yt-dlp-music-archive.txt"
@@ -111,7 +111,7 @@ class BackendSettings:
             ntfy_topic,
             archive,
             subscription_output,
-            music_settings(cfg, "backend"),
+            music_settings(cfg, "backend", default_output=DEFAULT_BACKEND_MUSIC_OUTPUT),
             cfg.getboolean("subscriptions", "classify_music", fallback=False),
             music_archive,
         )

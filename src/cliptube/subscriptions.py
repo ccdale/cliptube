@@ -32,12 +32,14 @@ NAMESPACES = {
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]+")
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]+")
 INACTIVE_AFTER_404S = 3
+SEEN_RETENTION = timedelta(days=90)
 
 
 class PollState(TypedDict):
     last_published: str
     seen_video_ids: dict[str, str]
     channel_cursors: dict[str, str]
+    channel_cutoffs: dict[str, str]
     channel_names: dict[str, str]
     channel_404_counts: dict[str, int]
     inactive_channels: list[str]
@@ -180,6 +182,7 @@ class SubscriptionPoller:
                 ).isoformat(),
                 "seen_video_ids": {},
                 "channel_cursors": {},
+                "channel_cutoffs": {},
                 "channel_names": {},
                 "channel_404_counts": {},
                 "inactive_channels": [],
@@ -190,6 +193,7 @@ class SubscriptionPoller:
         last = state.get("last_published")
         seen = state.get("seen_video_ids")
         cursors = state.get("channel_cursors", {})
+        cutoffs = state.get("channel_cutoffs")
         names = state.get("channel_names", {})
         counts = state.get("channel_404_counts", {})
         inactive = state.get("inactive_channels", [])
@@ -197,17 +201,32 @@ class SubscriptionPoller:
             not isinstance(last, str)
             or not isinstance(seen, dict)
             or not isinstance(cursors, dict)
+            or ("channel_cutoffs" in state and not isinstance(cutoffs, dict))
             or not isinstance(names, dict)
             or not isinstance(counts, dict)
             or not isinstance(inactive, list)
         ):
             raise TypeError("Invalid subscription state")
         parse_timestamp(last)
-        for records in (seen, cursors):
+        for records in (seen, cursors, cutoffs or {}):
             for key, value in records.items():
                 if not isinstance(key, str) or not isinstance(value, str):
                     raise TypeError("Invalid subscription state entry")
                 parse_timestamp(value)
+        if cutoffs is not None and set(cutoffs) != set(cursors):
+            raise TypeError("Subscription channel cutoffs do not match checkpoints")
+        if cutoffs is None:
+            # Legacy state has no original cutoff; allow matches at its checkpoint.
+            cutoffs = {
+                channel: (
+                    max(
+                        parse_timestamp(cursor),
+                        datetime.min.replace(tzinfo=UTC) + timedelta(microseconds=1),
+                    )
+                    - timedelta(microseconds=1)
+                ).isoformat()
+                for channel, cursor in cursors.items()
+            }
         if (
             any(
                 not isinstance(k, str) or not isinstance(v, str)
@@ -224,6 +243,7 @@ class SubscriptionPoller:
             "last_published": last,
             "seen_video_ids": seen,
             "channel_cursors": cursors,
+            "channel_cutoffs": cutoffs,
             "channel_names": names,
             "channel_404_counts": counts,
             "inactive_channels": inactive,
@@ -231,16 +251,23 @@ class SubscriptionPoller:
 
     def poll(self) -> None:
         state = self.load_state()
-        channels = read_channels(self.settings.channels_file)
+        try:
+            channels = read_channels(self.settings.channels_file)
+        except (OSError, ValueError) as exc:
+            log.error("Cannot read subscription channels; will retry: %s", exc)
+            return
         initial = state["last_published"]
         newest = parse_timestamp(initial)
         seen = state["seen_video_ids"]
         cursors = state["channel_cursors"]
+        cutoffs = state["channel_cutoffs"]
         names = state["channel_names"]
         counts = state["channel_404_counts"]
         inactive = state["inactive_channels"]
         for channel in channels:
             cursors.setdefault(channel, initial)
+            cutoffs.setdefault(channel, initial)
+        retention_cutoff = datetime.now(UTC) - SEEN_RETENTION
         for channel in channels:
             if self.stop_event.is_set():
                 break
@@ -287,6 +314,7 @@ class SubscriptionPoller:
             elif entries:
                 names[channel] = entries[0].channel
             since = parse_timestamp(cursors[channel])
+            initial_cutoff = parse_timestamp(cutoffs[channel])
             channel_newest = since
             for entry in entries:
                 if self.stop_event.is_set():
@@ -294,7 +322,8 @@ class SubscriptionPoller:
                 channel_newest = max(channel_newest, entry.published)
                 newest = max(newest, entry.published)
                 if (
-                    entry.published <= since
+                    entry.published <= initial_cutoff
+                    or (entry.published <= since and entry.published < retention_cutoff)
                     or entry.video_id in seen
                     or (self.settings.skip_shorts and "/shorts/" in entry.url)
                 ):
@@ -314,11 +343,10 @@ class SubscriptionPoller:
                 )
             else:
                 cursors[channel] = channel_newest.isoformat()
-        cutoff = datetime.now(UTC) - timedelta(days=90)
         state["seen_video_ids"] = {
             video_id: published
             for video_id, published in seen.items()
-            if parse_timestamp(published) >= cutoff
+            if parse_timestamp(published) >= retention_cutoff
         }
         state["last_published"] = newest.isoformat()
         atomic_write_text(self.settings.state_file, json.dumps(state, indent=2) + "\n")

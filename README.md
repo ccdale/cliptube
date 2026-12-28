@@ -337,7 +337,13 @@ to `false` to disable polling; existing configs without this section stay disabl
 
 On the first poll, only entries published after `initial_since` are queued.
 Thereafter `state_file` stores the latest timestamp, per-channel checkpoints,
-channel names, and queued IDs, pruned after 90 days. Names come from successful
+per-channel initial cutoffs, channel names, and queued IDs. Queued IDs are
+pruned after 90 days.
+The poller rechecks unseen entries from the last 90 days so that videos arriving
+late or sharing a timestamp are not skipped, without crossing a channel's
+initial cutoff. Existing state without cutoffs is migrated at each channel's
+current checkpoint; unseen entries at that exact timestamp can be queued, but
+earlier entries are not backfilled. Names come from successful
 feeds; an unavailable channel may have no known name. Failed feeds are retried
 independently. After three consecutive HTTP 404 responses a channel is listed
 in the state file's `inactive_channels` and is no longer polled. Other failures
@@ -433,8 +439,8 @@ docker compose logs --tail=100 -f cliptube-backend
 | A job remains in the queue | The backend handles one job at a time, in sorted filename order, not FIFO. Check the current download and container logs. |
 | A job is in `error/` | Read the backend log for the failure, fix its cause (such as permissions, cookies or unavailable media), then move that specific `.txt` file back to the queue root. Check that the destination name does not already exist. |
 | A completed job produced no new file | Check the yt-dlp archive, live/upcoming filter and logs. A completed queue job can have no new download if its video was already archived or filtered. |
-| No subscription videos appear | Check `enabled`, the readable channel list, state checkpoints, inactive IDs and feed errors. New channels do not backfill before the global checkpoint. |
-| Poller or container stops | Check logs for an unreadable or invalid channel list/state file, bad config or storage errors. Correct the cause before restarting. |
+| No subscription videos appear | Check `enabled`, the readable channel list, state checkpoints, inactive IDs and feed errors. The poller logs and retries an invalid or unreadable channel list without stopping manual downloads. New channels do not backfill before the global checkpoint. |
+| Poller or container stops | Check logs for an invalid state file, bad config or storage errors. Correct the cause before restarting. |
 | No notification | Check both ntfy settings, server reachability and backend logs. Notification failure does not retry the download. |
 | `Permission denied` under `/downloads` | Check the NAS mount and PUID/PGID, including permission to create temporary files in `/downloads`. |
 | Cannot create a music output directory | Check that `music_output` points under `/music`, that its NAS bind mount targets the intended library, and that PUID/PGID can write there. Host-absolute symlinks may not resolve in the container. |
