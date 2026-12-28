@@ -1,4 +1,4 @@
-# Modified by ccdale on 2026-12-27.
+# Modified by ccdale on 2026-12-28.
 # NASync DH4300 Plus (ARM64); the image also supports AMD64.
 services:
   cliptube-backend:
@@ -13,6 +13,7 @@ services:
     volumes:
       - /home/chris/druidshare/youtube/queue:/queue
       - /home/chris/druidshare/youtube:/downloads
+      - /home/chris/druidshare/Video/Music:/music
       - /home/chris/druidshare/docker/cliptube/config:/config
     restart: unless-stopped
     stop_grace_period: 15s

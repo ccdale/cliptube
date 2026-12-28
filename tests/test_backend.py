@@ -1,5 +1,5 @@
 # Copyright (C) 2026 ccdale
-# Modified by ccdale on 2026-12-27.
+# Modified by ccdale on 2026-12-28.
 # This program is free software: you can redistribute it and/or modify it
 # under the terms of the GNU General Public License, version 3 or later.
 # This program is distributed WITHOUT ANY WARRANTY; see LICENSE for details.
@@ -13,6 +13,7 @@ import threading
 import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -42,6 +43,25 @@ def settings(tmp_path):
         "",
         "",
     )
+
+
+def test_entrypoint_preserves_home_when_gosu_resets_it(tmp_path):
+    gosu = tmp_path / "gosu"
+    gosu.write_text('#!/bin/sh\nshift\nHOME=/ exec "$@"\n')
+    gosu.chmod(0o755)
+    entrypoint = Path(__file__).resolve().parents[1] / "scripts/backend-entrypoint.sh"
+    result = subprocess.run(
+        ["sh", str(entrypoint), "sh", "-c", 'printf %s "$HOME"'],
+        env={
+            **os.environ,
+            "HOME": "/config",
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout == "/config"
 
 
 @pytest.mark.parametrize(

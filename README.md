@@ -1,7 +1,9 @@
 <!-- Modified by ccdale on 2026-12-28. -->
 # cliptube
 
-cliptube watches clipboard changes for media links, then queues downloads locally.
+Cliptube watches the desktop clipboard for media links. It can download YouTube
+media locally or send jobs to a NAS backend; BBC links can be sent to
+get_iplayer. The NAS backend can also queue new videos from channel RSS feeds.
 
 Legacy/removed workflow reference (pre-cleanup snapshot):
 
@@ -18,6 +20,18 @@ The project includes:
 
 - A clipboard watcher service (`cliptube`) that discovers new URLs.
 - A local queue worker, or an optional NAS drop-folder client and backend.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [Requirements and installation](#requirements)
+- [Desktop configuration](#configuration)
+- [NAS deployment](#nas-deployment)
+- [NAS backend and downloads](#nas-backend)
+- [Subscription management](#youtube-subscriptions)
+- [Operations and troubleshooting](#operations-and-troubleshooting)
+- [Systemd user service](#systemd-user-services)
+- [Supported URLs](#url-detection-rules-current)
 
 ## How It Works
 
@@ -36,7 +50,7 @@ The project includes:
 
 - Python 3.11+
 - `uv` (for dependency and run workflow)
-- A working `yt-dlp` binary
+- A working `yt-dlp` binary for desktop local mode; the NAS image includes its own
 - For GNOME history: Clipboard Indicator history file at the configured path
 - For X11/XFCE event watching: `clipnotify` and `xclip` (or `xsel`)
 - For Wayland event watching: `wl-clipboard` (`wl-paste`); the compositor must support its watch protocol
@@ -47,7 +61,16 @@ From this repository root:
 
 ```bash
 uv sync
+mkdir -p ~/.config
+cp -n configs/cliptube.cfg ~/.config/cliptube.cfg
 ```
+
+Edit `~/.config/cliptube.cfg` before starting the watcher. The sample defaults
+to local mode; for NAS downloads set `[youtube] mode = drop` and set `queue_dir`
+to the desktop's mount of the NAS queue. `cp -n` leaves an existing config alone.
+Run `uv run cliptube` from the checkout to test it in the foreground; stop it
+with Ctrl-C. Do not run it alongside the user service, since only one instance
+should use the history file.
 
 ## Configuration
 
@@ -134,6 +157,82 @@ Set `[bbc] enabled = false` to keep detecting BBC URLs without generating PVR fi
 
 BBC programme URLs are recognized by their hostname and `/iplayer/` or `/sounds/` path. PVR generation supports the documented episode and series routes; an unrecognized route is logged instead of being passed to yt-dlp.
 
+## NAS deployment
+
+The examples below describe the current DH4300 Plus layout. Adapt paths, UID and
+GID to your machine. The two host paths in each row refer to the **same share**;
+the desktop path is not a path inside the NAS container.
+
+| Purpose | Desktop mount | NAS host | Container |
+|---|---|---|---|
+| Project | `/mnt/nas/docker/cliptube` | `/home/chris/druidshare/docker/cliptube` | — |
+| Queue | `/mnt/nas/youtube/queue` | `/home/chris/druidshare/youtube/queue` | `/queue` |
+| Downloads | `/mnt/nas/youtube` | `/home/chris/druidshare/youtube` | `/downloads` |
+| Music library | `/mnt/nas/Video/Music` | `/home/chris/druidshare/Video/Music` | `/music` |
+| Backend config and state | `/mnt/nas/docker/cliptube/config` | `/home/chris/druidshare/docker/cliptube/config` | `/config` |
+
+The Compose file is at the NAS project root, and its build context is the
+`cliptube-backend/` subdirectory:
+
+```text
+docker/cliptube/
+  docker-compose.yaml
+  cliptube-backend/       # Dockerfile and application build files
+  config/                 # backend.cfg, subscriptions and persistent state
+youtube/
+  queue/                  # incoming jobs, completed/ and error/
+  Videos/
+  Playlists/
+  Subscriptions/
+Video/
+  Music/                  # existing music library, mounted separately
+```
+
+### First-time NAS setup
+
+1. Mount the share on the desktop and create the project, config, build-context
+   and queue directories. Make the queue and downloads writable by both the
+   desktop user and the configured container PUID/PGID. Make config writable
+   by the container user, and make the music library writable by that identity.
+   Test the actual SMB/NFS mount, including atomic rename.
+2. From the repository checkout on the desktop, populate the build context from
+   a **committed** revision. This does not copy uncommitted changes:
+
+   ```bash
+   mkdir -p /mnt/nas/docker/cliptube/{cliptube-backend,config} /mnt/nas/youtube/queue
+   git archive HEAD Dockerfile .dockerignore pyproject.toml README.md LICENSE src scripts/backend-entrypoint.sh |
+     tar -xf - -C /mnt/nas/docker/cliptube/cliptube-backend
+   ```
+
+   Extracting over an existing context does not remove files deleted from the
+   repository; inspect and remove obsolete build-context files when updating.
+
+3. For a new installation, copy [docker-compose.yaml](./docker-compose.yaml) to
+   the NAS project root and [configs/backend.cfg](./configs/backend.cfg) to its
+   `config/` directory. Adjust their paths, PUID/PGID and settings. Do **not**
+   overwrite an existing UGOS-managed Compose file or backend config.
+4. Create `config/subscriptions.txt` before enabling subscriptions, or set
+   `[subscriptions] enabled = false` in `backend.cfg`. If using cookies, export
+   them separately as described below; never put them in the image build context.
+5. On the NAS, register/import the Compose project in UGOS if required, then
+   build and start the service using UGOS or the commands below. The Dockerfile
+   uses multi-architecture base images for ARM64 and AMD64 and includes Python,
+   uv, yt-dlp, ffmpeg and Deno. It is not a prebuilt multi-architecture image:
+   build on the target architecture or use Buildx for both platforms.
+
+   ```bash
+   cd /home/chris/druidshare/docker/cliptube
+   docker compose build cliptube-backend
+   docker compose up -d cliptube-backend
+   docker compose logs --tail=100 -f cliptube-backend
+   ```
+
+6. On the desktop set `[youtube] mode = drop` and
+   `queue_dir = /mnt/nas/youtube/queue`, then start the clipboard watcher. Copy a
+   supported YouTube URL and check both the desktop log and backend log. A job
+   may be picked up quickly; look in `completed/` or `error/` if it is no longer
+   visible in the queue root.
+
 ## NAS backend
 
 Set `[youtube] mode = drop` on the desktop and mount the NAS queue at
@@ -141,30 +240,45 @@ Set `[youtube] mode = drop` on the desktop and mount the NAS queue at
 means the job was published, not that the backend downloaded it. BBC PVR handling
 is unchanged. Failed publication is recorded in history and requires manual retry.
 
-On the NAS, copy [configs/backend.cfg](./configs/backend.cfg) to
-`/home/chris/druidshare/docker/cliptube/config/backend.cfg`, adjust paths and optionally set
-both `ntfy_url` and `ntfy_topic`. Create the subscriptions file described below
-before enabling the poller. The Compose mounts map the queue to `/queue`,
-the media directory to `/downloads`, and config (including optional Netscape
-cookies) to `/config`. Export cookies separately,
-restrict their permissions, and set `cookies = /config/cookies.txt` when needed;
-do not commit cookies. Optionally set `ytdlp_config = /config/yt-dlp.conf` for
-additional yt-dlp options. Do not copy the existing browser-cookie setting into
-the container: export cookies instead. The backend's output and cookie options
-override settings in that file. Set PUID/PGID and host paths in
-[docker-compose.yaml](./docker-compose.yaml) to match the NAS and provision
-directories writable by that identity before starting:
-
-```bash
-docker compose build
-docker compose up -d
-docker compose logs -f cliptube-backend
-```
+The Compose mounts map the queue to `/queue`, the video directory to
+`/downloads`, the music library to `/music`, and config to `/config`. The
+separate music mount avoids relying on host-absolute symlinks, which may point
+outside the container. Export optional Netscape-format cookies
+separately, restrict their permissions, and set `cookies = /config/cookies.txt`
+when needed; do not commit cookies. Optionally set
+`ytdlp_config = /config/yt-dlp.conf` for additional yt-dlp options. Do not copy
+a desktop browser-cookie setting into the container: export cookies instead.
+The backend's output and cookie options override settings in that file.
 
 From the desktop checkout, run `scripts/backend-logs.sh` to show the last
 100 backend log lines over SSH and follow new ones. Press Ctrl-C to stop
 viewing; the container keeps running. This requires SSH access to `nasmedia`
 and permission to use Docker on the NAS.
+
+### Backend configuration reference
+
+These settings belong in `[backend]` in the NAS `backend.cfg`; paths refer to
+the container. See [configs/backend.cfg](./configs/backend.cfg) for templates.
+
+| Setting | Purpose |
+|---|---|
+| `queue_dir` | Directory to scan for `.txt` jobs, normally `/queue`. |
+| `video_output`, `playlist_output` | yt-dlp output templates for manual video and playlist jobs. |
+| `subscription_output` | Output template for subscription videos. |
+| `music_output`, `audio_format` | Audio output template and `opus`, `m4a` or `mp3` format. |
+| `cookies` | Optional path to an exported Netscape-format cookies file. |
+| `ytdlp_config` | Optional path to an additional yt-dlp configuration file. |
+| `ytdlp` | yt-dlp executable; defaults to `yt-dlp`. |
+| `poll_interval` | Seconds to wait between queue scans; default `5`. |
+| `download_archive`, `music_download_archive` | Persistent video and audio archive paths. |
+| `ntfy_url`, `ntfy_topic` | Server base URL and topic; set both or leave both empty. |
+
+For example, `ntfy_url = https://ntfy.example.com` and
+`ntfy_topic = cliptube` send notifications to that server's `cliptube` topic.
+The server must be reachable from the container and accept posts without an
+authentication header: the backend does not configure one. Treat a topic name
+as discoverable, not as authentication, and avoid sending notifications to a
+server or topic you do not trust.
 
 The backend processes one `.txt` job at a time (a plain URL from the desktop or
 JSON with subscription metadata), archives successful files in
@@ -236,7 +350,8 @@ list; remove an inactive ID from state as well if it may be re-added later.
 Stop the backend before editing the state file to avoid losing edits.
 New channels start from the current global checkpoint. Deleting the state file
 reapplies `initial_since`; keep the yt-dlp archive to avoid repeat downloads.
-Polling happens immediately on startup, then every `poll_interval_seconds`.
+Polling happens immediately on startup, then the backend waits
+`poll_interval_seconds` after each poll completes before starting the next one.
 Subscription downloads send a `subscription`-tagged ntfy notification titled
 `New Subscription: <Channel> - <Title>`; already archived and filtered videos
 do not send one.
@@ -251,6 +366,116 @@ can miss uploads. `skip_shorts` filters links containing `/shorts/`; YouTube
 often uses `/watch` links even for Shorts, so this is not a complete Shorts
 detector. Live/upcoming entries rejected by yt-dlp are not automatically
 requeued when their status changes. Monitor logs for feed and download failures.
+
+### Adding and removing channels
+
+Edit `/mnt/nas/docker/cliptube/config/subscriptions.txt` on the desktop, or
+the corresponding file in the NAS project, with one channel ID per line:
+
+```text
+UCexampleChannelId # An optional name for humans
+UCanotherChannelId
+```
+
+Replace these examples with real channel IDs. Use the `UC...` ID from a
+channel's `youtube.com/channel/UC...` URL, not a handle such as `@name` or a
+video ID. Blank lines, comments and duplicate IDs are ignored. Save the file
+in full; the poller reads it afresh at the start of each poll, so no restart is
+needed. Removing a line stops future polling, but does not delete already
+queued jobs, downloaded files, the channel's checkpoint, or archive entries.
+A poll already in progress may still process the old list.
+Re-adding a channel with a retained checkpoint resumes from that checkpoint,
+not the global checkpoint used for a channel without one.
+
+The state file is `/mnt/nas/docker/cliptube/config/subscriptions_state.json`
+with the sample mount and config. `channel_names` maps IDs to names from
+successful feeds; `inactive_channels` lists IDs suspended after repeated 404s;
+`channel_404_counts` records counts not yet at the threshold. Names are saved
+after a poll cycle completes. An always-unavailable feed may have no known name;
+Cliptube does not look it up separately. A channel can be in the input file and
+inactive at the same time.
+
+| Subscription setting | Purpose |
+|---|---|
+| `enabled` | Enable the background poller. |
+| `channels_file`, `state_file` | Container paths for the channel list and persistent state. |
+| `initial_since` | UTC ISO-8601 cutoff, used only when the state file does not exist. |
+| `poll_interval_seconds` | Wait between completed polls; sample `1800`. |
+| `skip_shorts` | Skip feed links containing `/shorts/`; not a complete Shorts detector. |
+| `classify_music` | Opt into metadata-based music routing for subscriptions. |
+
+## Operations and troubleshooting
+
+### Monitor the services
+
+On the desktop:
+
+```bash
+systemctl --user status cliptube.service
+journalctl --user -u cliptube.service -f
+./scripts/backend-logs.sh
+```
+
+The helper runs from the repository checkout and follows the NAS backend's
+last 100 lines over SSH. On the NAS, run these from
+`/home/chris/druidshare/docker/cliptube`:
+
+```bash
+docker compose ps
+docker compose logs --tail=100 -f cliptube-backend
+```
+
+### Diagnose and retry
+
+| Symptom | Check |
+|---|---|
+| Nothing is queued on the NAS | Check the desktop service log, clipboard source, drop mode, share mount and queue permissions. A desktop `done` history record only confirms publication. |
+| A job remains in the queue | The backend handles one job at a time, in sorted filename order, not FIFO. Check the current download and container logs. |
+| A job is in `error/` | Read the backend log for the failure, fix its cause (such as permissions, cookies or unavailable media), then move that specific `.txt` file back to the queue root. Check that the destination name does not already exist. |
+| A completed job produced no new file | Check the yt-dlp archive, live/upcoming filter and logs. A completed queue job can have no new download if its video was already archived or filtered. |
+| No subscription videos appear | Check `enabled`, the readable channel list, state checkpoints, inactive IDs and feed errors. New channels do not backfill before the global checkpoint. |
+| Poller or container stops | Check logs for an unreadable or invalid channel list/state file, bad config or storage errors. Correct the cause before restarting. |
+| No notification | Check both ntfy settings, server reachability and backend logs. Notification failure does not retry the download. |
+| `Permission denied` under `/downloads` | Check the NAS mount and PUID/PGID, including permission to create temporary files in `/downloads`. |
+| Cannot create a music output directory | Check that `music_output` points under `/music`, that its NAS bind mount targets the intended library, and that PUID/PGID can write there. Host-absolute symlinks may not resolve in the container. |
+| yt-dlp cache warning for `/.cache` | Check that the backend process has `HOME=/config` after dropping privileges and can write to `/config`. |
+
+For example, after resolving an error, retry a particular job from the desktop:
+
+```bash
+mv -n /mnt/nas/youtube/queue/error/YOUR_JOB.txt /mnt/nas/youtube/queue/
+```
+
+Replace `YOUR_JOB.txt` with the actual filename. `-n` avoids overwriting an
+existing queued file; check both locations afterward.
+
+Queue files can contain URLs and subscription metadata; cookies, histories and
+state can reveal account or viewing information. Anyone able to write to the
+queue can submit jobs. Restrict access to the shared directories and ntfy topic,
+and keep cookies, personal config and state out of version control.
+`completed/` and `error/` are not automatically cleaned up.
+
+### Update or restart the NAS backend
+
+Back up persistent configuration, state, archives and cookies before changing
+the installation; stop the backend first if a consistent snapshot is needed.
+Do not replace them with sample files. To deploy a new
+**committed** checkout, repeat the `git archive` command from first-time setup,
+then on the NAS:
+
+```bash
+cd /home/chris/druidshare/docker/cliptube
+docker compose build cliptube-backend
+docker compose up -d --no-deps cliptube-backend
+docker compose ps
+docker compose logs --tail=100 -f cliptube-backend
+```
+
+For a configuration-only change, use `docker compose restart cliptube-backend`
+instead. Use the UGOS controls where appropriate for the registered project.
+Restarting interrupts an in-progress job; it remains in the queue for retry,
+and yt-dlp may resume partial files. Verify logs after the restart. A subscription
+list edit alone does not require a restart.
 
 ## Run Commands
 
@@ -285,7 +510,12 @@ Service templates are in:
 
 The service template's `WorkingDirectory` is set to `/home/chris/src/cliptube`.
 This is specific to the maintainer's machine; update it to the repository checkout
-path before installing the service elsewhere.
+path before installing the service elsewhere. Check that `ExecStart` points to
+your `uv` executable as well. Configure `~/.config/cliptube.cfg` first, then run
+`scripts/install-cliptube.sh` from the checkout as your normal desktop user; it
+installs, enables and immediately starts the service. Check it with
+`systemctl --user status cliptube.service`. After changing the desktop config,
+restart it with `systemctl --user restart cliptube.service`.
 
 On SIGTERM/SIGINT, Cliptube stops accepting work, sends SIGTERM to each download's
 dedicated process group, then SIGKILL after a two-second grace period if necessary.
