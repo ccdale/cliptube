@@ -1,4 +1,5 @@
 # Copyright (C) 2026 ccdale
+# Modified by ccdale on 2026-12-28.
 # This program is free software: you can redistribute it and/or modify it
 # under the terms of the GNU General Public License, version 3 or later.
 # This program is distributed WITHOUT ANY WARRANTY; see LICENSE for details.
@@ -6,6 +7,7 @@ import configparser
 import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
+from urllib.error import HTTPError
 from xml.sax.saxutils import escape
 
 import pytest
@@ -17,11 +19,13 @@ from cliptube.subscriptions import (
 )
 
 
-def feed(entries):
+def feed(entries, channel_name=None):
     parts = [
         '<feed xmlns="http://www.w3.org/2005/Atom" '
         'xmlns:yt="http://www.youtube.com/xml/schemas/2015">'
     ]
+    if channel_name:
+        parts.append(f"<author><name>{escape(channel_name)}</name></author>")
     for video_id, published, url in entries:
         parts.append(
             f"<entry><yt:videoId>{video_id}</yt:videoId><title>Title {video_id}</title>"
@@ -125,6 +129,95 @@ def test_failed_channel_does_not_lose_earlier_video(options, tmp_path):
     assert datetime.fromisoformat(state["last_published"]) == since + timedelta(
         minutes=2
     )
+
+
+def test_names_and_inactive_channels_persist_and_can_be_reactivated(options, tmp_path):
+    options.channels_file.write_text("UCfirst\nUCsecond\n")
+    not_found = HTTPError("https://youtube.com/feed", 404, "Not Found", {}, None)
+    poller = SubscriptionPoller(options, tmp_path / "queue")
+    with patch(
+        "cliptube.subscriptions.urlopen",
+        side_effect=[
+            mock_response(feed([], channel_name="First & Channel")),
+            mock_response(feed([], channel_name="Second Channel")),
+            not_found,
+            mock_response(feed([])),
+            not_found,
+            mock_response(feed([])),
+            not_found,
+            mock_response(feed([])),
+            mock_response(feed([])),
+        ],
+    ) as fetch:
+        for _ in range(5):
+            poller.poll()
+    state = json.loads(options.state_file.read_text())
+    assert state["channel_names"] == {
+        "UCfirst": "First & Channel",
+        "UCsecond": "Second Channel",
+    }
+    assert state["inactive_channels"] == ["UCfirst"]
+    assert "UCfirst" not in state["channel_404_counts"]
+    assert fetch.call_count == 9
+    assert options.channels_file.read_text() == "UCfirst\nUCsecond\n"
+
+    state["inactive_channels"].remove("UCfirst")
+    options.state_file.write_text(json.dumps(state))
+    with patch(
+        "cliptube.subscriptions.urlopen",
+        return_value=mock_response(feed([], channel_name="Renamed Channel")),
+    ) as fetch:
+        SubscriptionPoller(options, tmp_path / "queue").poll()
+    assert fetch.call_count == 2
+    state = json.loads(options.state_file.read_text())
+    assert not state["inactive_channels"]
+    assert state["channel_names"]["UCfirst"] == "Renamed Channel"
+
+
+@pytest.mark.parametrize(
+    "interruption",
+    [
+        mock_response(feed([])),
+        OSError("offline"),
+        HTTPError("url", 503, "busy", {}, None),
+    ],
+)
+def test_only_consecutive_404s_mark_channel_inactive(options, tmp_path, interruption):
+    not_found = HTTPError("url", 404, "Not Found", {}, None)
+    with patch(
+        "cliptube.subscriptions.urlopen",
+        side_effect=[not_found, not_found, interruption, not_found, not_found],
+    ):
+        for _ in range(5):
+            SubscriptionPoller(options, tmp_path / "queue").poll()
+    state = json.loads(options.state_file.read_text())
+    assert state["channel_404_counts"] == {"UCfirst": 2}
+    assert state["inactive_channels"] == []
+    assert "UCfirst" not in state["channel_names"]
+
+
+def test_missing_feed_is_inactivated_without_name_lookup(options, tmp_path):
+    not_found = HTTPError("url", 404, "Not Found", {}, None)
+    with patch("cliptube.subscriptions.urlopen", side_effect=not_found) as fetch:
+        poller = SubscriptionPoller(options, tmp_path / "queue")
+        for _ in range(4):
+            poller.poll()
+    state = json.loads(options.state_file.read_text())
+    assert state["inactive_channels"] == ["UCfirst"]
+    assert state["channel_names"] == {}
+    assert fetch.call_count == 3
+
+
+def test_channel_name_falls_back_to_entry_author(options, tmp_path):
+    since = datetime.fromisoformat(options.initial_since)
+    with patch(
+        "cliptube.subscriptions.urlopen",
+        return_value=mock_response(feed([("old", since, "https://youtu.be/old")])),
+    ):
+        SubscriptionPoller(options, tmp_path / "queue").poll()
+    assert json.loads(options.state_file.read_text())["channel_names"] == {
+        "UCfirst": "Channel & More"
+    }
 
 
 def test_initial_cutoff_and_shorts_can_be_disabled(options, tmp_path):

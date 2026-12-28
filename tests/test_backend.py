@@ -1,5 +1,5 @@
 # Copyright (C) 2026 ccdale
-# Modified by ccdale on 2026-12-26.
+# Modified by ccdale on 2026-12-27.
 # This program is free software: you can redistribute it and/or modify it
 # under the terms of the GNU General Public License, version 3 or later.
 # This program is distributed WITHOUT ANY WARRANTY; see LICENSE for details.
@@ -105,6 +105,106 @@ def test_subscription_job_uses_configured_output(settings):
 )
 def test_music_metadata_classifier(metadata, expected):
     assert is_music_metadata(metadata) is expected
+
+
+@pytest.mark.parametrize(
+    ("video_id", "title", "channel", "duration", "aspect_ratio"),
+    [
+        pytest.param(
+            "n61ULEU7CO0",
+            "Best of lofi hip hop 2021 ✨ [beats to relax/study to]",
+            "Lofi Girl",
+            22258,
+            1.78,
+            id="lofi-2021",
+        ),
+        pytest.param(
+            "i43tkaTXtwI",
+            "Best of lofi hip hop 2022 🎆 - beats to relax/study to",
+            "Lofi Girl",
+            11474,
+            1.78,
+            id="lofi-2022",
+        ),
+        pytest.param(
+            "17lotd0HYCw",
+            "Interstellar Ambience | Dark Ambient Music for Deep Focus & Relaxation (8 Hours)",
+            "Allan Ariza",
+            28830,
+            1.78,
+            id="dark-ambient",
+        ),
+        pytest.param(
+            "o5TaRyiqgzc",
+            "The Only Music That Lets You Sleep [No Ads] — Dark Neoclassical Cello",
+            "Nocturne Cello",
+            7166,
+            1.78,
+            id="neoclassical-cello",
+        ),
+        pytest.param(
+            "R1UG5AsHcN0",
+            "Relaxing Electric Guitar [1 hour, no repeats] | Instrumental Music for Stress Relief or Deep Focus",
+            "Sky Valley Records",
+            4017,
+            1.78,
+            id="electric-guitar",
+        ),
+        pytest.param(
+            "L3joz294TVw",
+            "Focus & Flow | Slow Instrumental Calming Vibes for Study, Writing & Deep Work (No Vocals)",
+            "Offshore. 歐非雪",
+            7903,
+            1.5,
+            id="instrumental-focus",
+        ),
+        pytest.param(
+            "JElyhCKzhWI",
+            "vintage jazz on a rainy 1940s night | cozy ambience to relax",
+            "Lepreezy",
+            11398,
+            1.78,
+            id="jazz-rain-overlay",
+        ),
+    ],
+)
+def test_verified_music_mix_metadata_preserves_video_routing(
+    settings,
+    video_id,
+    title,
+    channel,
+    duration,
+    aspect_ratio,
+):
+    # Relevant fields captured with yt-dlp on 2026-12-27; tests never contact YouTube.
+    metadata = {
+        "id": video_id,
+        "title": title,
+        "channel": channel,
+        "uploader": channel,
+        "duration": duration,
+        "track": None,
+        "artist": None,
+        "categories": ["Music"],
+        "aspect_ratio": aspect_ratio,
+        "is_live": False,
+        "live_status": "not_live",
+    }
+    assert is_music_metadata(metadata) is False
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    path = write_queue_file(url, settings.queue_dir)
+    with (
+        patch.object(Backend, "probe_metadata", return_value=metadata) as probe,
+        patch("cliptube.backend.subprocess.Popen") as popen,
+    ):
+        popen.return_value.wait.return_value = 0
+        Backend(settings).process_file(path)
+    probe.assert_called_once_with(url)
+    command = popen.call_args.args[0]
+    assert command[command.index("-o") + 1] == settings.video_output
+    assert "-x" not in command
+    assert command[command.index("--download-archive") + 1] == settings.download_archive
+    assert (settings.queue_dir / "completed" / path.name).exists()
 
 
 def test_detected_topic_video_uses_music_extraction(settings):

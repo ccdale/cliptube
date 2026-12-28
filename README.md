@@ -1,4 +1,4 @@
-<!-- Modified by ccdale on 2026-12-27. -->
+<!-- Modified by ccdale on 2026-12-28. -->
 # cliptube
 
 cliptube watches clipboard changes for media links, then queues downloads locally.
@@ -161,6 +161,11 @@ docker compose up -d
 docker compose logs -f cliptube-backend
 ```
 
+From the desktop checkout, run `scripts/backend-logs.sh` to show the last
+100 backend log lines over SSH and follow new ones. Press Ctrl-C to stop
+viewing; the container keeps running. This requires SSH access to `nasmedia`
+and permission to use Docker on the NAS.
+
 The backend processes one `.txt` job at a time (a plain URL from the desktop or
 JSON with subscription metadata), archives successful files in
 `completed/`, and moves invalid or failed jobs to `error/`. To retry a failed
@@ -200,7 +205,9 @@ download and archiving its job, can cause a retry. yt-dlp can recognize existing
 files and resume partial downloads, but this does not guarantee exactly-once behavior.
 `completed/`
 and `error/` require manual retention/cleanup. Interrupted jobs remain in the
-queue. The UGREEN DH4300 Plus uses 64-bit ARM; the Dockerfile also targets
+queue. The backend runs from `/downloads` so yt-dlp can write format-check
+temporary files; the downloads mount must be writable by PUID/PGID. The UGREEN
+DH4300 Plus uses 64-bit ARM; the Dockerfile also targets
 AMD64 through multi-architecture base images. Build on each platform or use
 Buildx with both `linux/arm64,linux/amd64`.
 
@@ -216,7 +223,17 @@ to `false` to disable polling; existing configs without this section stay disabl
 
 On the first poll, only entries published after `initial_since` are queued.
 Thereafter `state_file` stores the latest timestamp, per-channel checkpoints,
-and queued IDs, pruned after 90 days. Failed feeds are retried independently.
+channel names, and queued IDs, pruned after 90 days. Names come from successful
+feeds; an unavailable channel may have no known name. Failed feeds are retried
+independently. After three consecutive HTTP 404 responses a channel is listed
+in the state file's `inactive_channels` and is no longer polled. Other failures
+reset its 404 count and remain retryable. Inactive channels remain in
+`subscriptions.txt`, and their names, when known, are in `channel_names`.
+To reactivate a channel, stop the backend, remove its ID from
+`inactive_channels` in the state file, and restart the backend. Its existing
+checkpoint is retained. To add or remove a subscription, edit the channel
+list; remove an inactive ID from state as well if it may be re-added later.
+Stop the backend before editing the state file to avoid losing edits.
 New channels start from the current global checkpoint. Deleting the state file
 reapplies `initial_since`; keep the yt-dlp archive to avoid repeat downloads.
 Polling happens immediately on startup, then every `poll_interval_seconds`.

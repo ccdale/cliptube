@@ -1,4 +1,5 @@
 # Copyright (C) 2026 ccdale
+# Modified by ccdale on 2026-12-28.
 # This program is free software: you can redistribute it and/or modify it
 # under the terms of the GNU General Public License, version 3 or later.
 # This program is distributed WITHOUT ANY WARRANTY; see LICENSE for details.
@@ -15,7 +16,7 @@ from http.client import HTTPException
 from math import isfinite
 from pathlib import Path
 from typing import TypedDict
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import urlopen
 from xml.etree import ElementTree
@@ -30,12 +31,16 @@ NAMESPACES = {
 }
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]+")
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]+")
+INACTIVE_AFTER_404S = 3
 
 
 class PollState(TypedDict):
     last_published: str
     seen_video_ids: dict[str, str]
     channel_cursors: dict[str, str]
+    channel_names: dict[str, str]
+    channel_404_counts: dict[str, int]
+    inactive_channels: list[str]
 
 
 def parse_timestamp(value: str) -> datetime:
@@ -115,10 +120,13 @@ def required_text(item: ElementTree.Element, path: str) -> str:
     return text.strip()
 
 
-def parse_feed(data: bytes) -> list[FeedEntry]:
+def parse_feed(data: bytes) -> tuple[str | None, list[FeedEntry]]:
     root = ElementTree.fromstring(data)
     if root.tag != f"{{{NAMESPACES['atom']}}}feed":
         raise ValueError("Not an Atom feed")
+    channel_name = root.findtext("atom:author/atom:name", namespaces=NAMESPACES)
+    if not channel_name or not channel_name.strip():
+        channel_name = root.findtext("atom:title", namespaces=NAMESPACES)
     entries = []
     for item in root.findall("atom:entry", NAMESPACES):
         video_id = required_text(item, "yt:videoId")
@@ -148,7 +156,9 @@ def parse_feed(data: bytes) -> list[FeedEntry]:
                 url,
             )
         )
-    return entries
+    return (
+        channel_name.strip() if channel_name and channel_name.strip() else None
+    ), entries
 
 
 class SubscriptionPoller:
@@ -170,6 +180,9 @@ class SubscriptionPoller:
                 ).isoformat(),
                 "seen_video_ids": {},
                 "channel_cursors": {},
+                "channel_names": {},
+                "channel_404_counts": {},
+                "inactive_channels": [],
             }
         state = json.loads(self.settings.state_file.read_text(encoding="utf-8"))
         if not isinstance(state, dict):
@@ -177,10 +190,16 @@ class SubscriptionPoller:
         last = state.get("last_published")
         seen = state.get("seen_video_ids")
         cursors = state.get("channel_cursors", {})
+        names = state.get("channel_names", {})
+        counts = state.get("channel_404_counts", {})
+        inactive = state.get("inactive_channels", [])
         if (
             not isinstance(last, str)
             or not isinstance(seen, dict)
             or not isinstance(cursors, dict)
+            or not isinstance(names, dict)
+            or not isinstance(counts, dict)
+            or not isinstance(inactive, list)
         ):
             raise TypeError("Invalid subscription state")
         parse_timestamp(last)
@@ -189,10 +208,25 @@ class SubscriptionPoller:
                 if not isinstance(key, str) or not isinstance(value, str):
                     raise TypeError("Invalid subscription state entry")
                 parse_timestamp(value)
+        if (
+            any(
+                not isinstance(k, str) or not isinstance(v, str)
+                for k, v in names.items()
+            )
+            or any(
+                not isinstance(k, str) or type(v) is not int or v < 1
+                for k, v in counts.items()
+            )
+            or any(not isinstance(channel, str) for channel in inactive)
+        ):
+            raise TypeError("Invalid subscription channel state")
         return {
             "last_published": last,
             "seen_video_ids": seen,
             "channel_cursors": cursors,
+            "channel_names": names,
+            "channel_404_counts": counts,
+            "inactive_channels": inactive,
         }
 
     def poll(self) -> None:
@@ -202,11 +236,16 @@ class SubscriptionPoller:
         newest = parse_timestamp(initial)
         seen = state["seen_video_ids"]
         cursors = state["channel_cursors"]
+        names = state["channel_names"]
+        counts = state["channel_404_counts"]
+        inactive = state["inactive_channels"]
         for channel in channels:
             cursors.setdefault(channel, initial)
         for channel in channels:
             if self.stop_event.is_set():
                 break
+            if channel in inactive:
+                continue
             feed_url = "https://www.youtube.com/feeds/videos.xml?" + urlencode({
                 "channel_id": channel
             })
@@ -215,7 +254,22 @@ class SubscriptionPoller:
                     data = response.read(2 * 1024 * 1024 + 1)
                     if len(data) > 2 * 1024 * 1024:
                         raise ValueError("Feed exceeds 2 MiB")
-                    entries = parse_feed(data)
+                    channel_name, entries = parse_feed(data)
+            except HTTPError as exc:
+                if exc.code == 404:
+                    counts[channel] = counts.get(channel, 0) + 1
+                    if counts[channel] >= INACTIVE_AFTER_404S:
+                        inactive.append(channel)
+                        counts.pop(channel)
+                        log.warning(
+                            "Subscription feed %s marked inactive after %s HTTP 404 responses",
+                            channel,
+                            INACTIVE_AFTER_404S,
+                        )
+                else:
+                    counts.pop(channel, None)
+                log.error("Subscription feed %s failed: %s", channel, exc)
+                continue
             except (
                 OSError,
                 URLError,
@@ -224,8 +278,14 @@ class SubscriptionPoller:
                 ValueError,
                 LookupError,
             ) as exc:
+                counts.pop(channel, None)
                 log.error("Subscription feed %s failed: %s", channel, exc)
                 continue
+            counts.pop(channel, None)
+            if channel_name:
+                names[channel] = channel_name
+            elif entries:
+                names[channel] = entries[0].channel
             since = parse_timestamp(cursors[channel])
             channel_newest = since
             for entry in entries:
